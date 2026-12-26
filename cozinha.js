@@ -73,9 +73,9 @@ const PRODUCT_PRICE_GROUPS = {
     'Refrigerantes': {
         'Coca-Cola Lata': 6, 'Coca-Cola Zero Lata': 6, 'Fanta Uva Lata': 6,
         'Fanta Laranja Lata': 6, 'Sprite Lata': 6, 'Guaraná Antarctica': 6,
-        'Coca-Cola 1L': 12, 'Fanta Laranja 1L': 12, 'Baré 1L': 12
+        'Coca-Cola 1,5L': 15, 'Fanta Laranja 1,5L': 15, 'Baré 1,5L': 15
     },
-    'Porções': { 'Batata Frita': 15 },
+    'Porções': { 'Batata Pequena': 10, 'Batata Média': 15, 'Batata Grande': 20 },
     'Sucos e outras bebidas': {
         'Suco de Acerola': 8, 'Suco de Maracujá': 8, 'Água Mineral': 6
     }
@@ -1534,7 +1534,7 @@ document.body.addEventListener('touchstart', keepScreenAlive);
 // --- GESTOR DE ESTOQUE DE BEBIDAS ---
 const beverageNames = [
     'Coca-Cola Lata', 'Coca-Cola Zero Lata', 'Fanta Uva Lata', 'Fanta Laranja Lata', 'Sprite Lata', 'Guaraná Antarctica',
-    'Coca-Cola 1L', 'Fanta Laranja 1L', 'Baré 1L',
+    'Coca-Cola 1,5L', 'Fanta Laranja 1,5L', 'Baré 1,5L',
     'Suco de Acerola', 'Suco de Maracujá', 'Água Mineral'
 ];
 
