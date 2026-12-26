@@ -15,7 +15,9 @@
         'Content-Type': 'application/json'
     };
 
-    async function request(path, options = {}) {
+    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+    async function request(path, options = {}, attempt = 0) {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 8000);
         let response;
@@ -25,10 +27,21 @@
                 signal: controller.signal,
                 headers: { ...HEADERS, ...(options.headers || {}) }
             });
+        } catch (networkError) {
+            clearTimeout(timeout);
+            if (attempt < 2) {
+                await sleep(400 * (attempt + 1));
+                return request(path, options, attempt + 1);
+            }
+            throw networkError;
         } finally {
             clearTimeout(timeout);
         }
         if (!response.ok) {
+            if ((response.status >= 500 || response.status === 429) && attempt < 2) {
+                await sleep(400 * (attempt + 1));
+                return request(path, options, attempt + 1);
+            }
             const detail = await response.text().catch(() => '');
             const error = new Error(`Supabase ${response.status}: ${detail || response.statusText}`);
             error.status = response.status;
@@ -49,35 +62,60 @@
                 headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
                 cache: 'no-store'
             });
-            if (!response.ok) throw new Error(`Canal Netlify ${response.status}`);
+            if (!response.ok) {
+                const err = new Error(`Canal Netlify ${response.status}`);
+                err.status = response.status;
+                throw err;
+            }
             return response.json();
         } finally {
             clearTimeout(timeout);
         }
     }
 
+    async function withNetlifyFallback(netlifyFn, supabaseFn) {
+        if (selectedTransport === 'netlify') {
+            try {
+                return await netlifyFn();
+            } catch (error) {
+                if (error && (error.status === 404 || error.status === 405)) {
+                    localStorage.setItem(TRANSPORT_KEY, 'supabase');
+                    return supabaseFn();
+                }
+                throw error;
+            }
+        }
+        return supabaseFn();
+    }
+
     const stateApi = {
         async load(scope) {
-            if (selectedTransport === 'netlify') {
-                const data = await emergencyRequest(`?state=${encodeURIComponent(scope)}`);
-                return data.row || null;
-            }
-            const rows = await request(`sync_state?scope=eq.${encodeURIComponent(scope)}&select=payload,updated_at&limit=1`);
-            return rows && rows[0] ? rows[0] : null;
+            return withNetlifyFallback(
+                async () => {
+                    const data = await emergencyRequest(`?state=${encodeURIComponent(scope)}`);
+                    return data.row || null;
+                },
+                async () => {
+                    const rows = await request(`sync_state?scope=eq.${encodeURIComponent(scope)}&select=payload,updated_at&limit=1`);
+                    return rows && rows[0] ? rows[0] : null;
+                }
+            );
         },
         async save(scope, payload) {
-            if (selectedTransport === 'netlify') {
-                const data = await emergencyRequest('', {
+            return withNetlifyFallback(
+                async () => {
+                    const data = await emergencyRequest('', {
+                        method: 'POST',
+                        body: JSON.stringify({ kind: 'state', scope, payload, updated_at: Date.now() })
+                    });
+                    return data.row || null;
+                },
+                async () => request('sync_state?on_conflict=scope', {
                     method: 'POST',
-                    body: JSON.stringify({ kind: 'state', scope, payload, updated_at: Date.now() })
-                });
-                return data.row || null;
-            }
-            return request('sync_state?on_conflict=scope', {
-                method: 'POST',
-                headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-                body: JSON.stringify({ scope, payload, updated_at: Date.now() })
-            });
+                    headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+                    body: JSON.stringify({ scope, payload, updated_at: Date.now() })
+                })
+            );
         }
     };
 
@@ -102,9 +140,10 @@
             return payload;
         },
         async list() {
-            const rows = selectedTransport === 'netlify'
-                ? (await emergencyRequest('?histories=1')).rows || []
-                : await request('sync_state?scope=like.history-*&select=scope,payload,updated_at&order=scope.desc');
+            const rows = await withNetlifyFallback(
+                async () => (await emergencyRequest('?histories=1')).rows || [],
+                async () => request('sync_state?scope=like.history-*&select=scope,payload,updated_at&order=scope.desc')
+            );
             return (rows || []).filter(row => !(row.payload && row.payload.deleted));
         },
         async remove(scopes) {
@@ -340,8 +379,32 @@
             else connectSupabase();
         }
 
+        function isRealtimeHealthy() {
+            if (transport !== 'realtime') return client.connected;
+            const socketConnected = !realtimeClient || !realtimeClient.realtime || typeof realtimeClient.realtime.isConnected !== 'function'
+                ? true
+                : realtimeClient.realtime.isConnected();
+            const channelJoined = realtimeChannel && realtimeChannel.state === 'joined';
+            return Boolean(client.connected && socketConnected && channelJoined);
+        }
+
+        function ensureHealthyConnection() {
+            if (stopped || document.hidden || !navigator.onLine) return;
+            if (transport === 'connecting') return;
+            if (client.connected && !isRealtimeHealthy()) {
+                reconnectAttempt = 0;
+                client.reconnect();
+                return;
+            }
+            if (!client.connected) {
+                reconnectAttempt = 0;
+                connect();
+            }
+        }
+
         // O transporte é fixo durante a operação. Netlify só é usado quando ativado explicitamente.
         setInterval(pollEmergency, 5000);
+        setInterval(ensureHealthyConnection, 15000);
         document.documentElement.dataset.syncTransport = 'idle';
         setTimeout(connect, 0);
         window.addEventListener('online', () => {
@@ -353,8 +416,10 @@
         });
         window.addEventListener('offline', () => markOffline(new Error('Sem internet')));
         document.addEventListener('visibilitychange', () => {
-            if (!document.hidden && navigator.onLine) connect();
+            if (!document.hidden && navigator.onLine) ensureHealthyConnection();
         });
+        window.addEventListener('focus', ensureHealthyConnection);
+        window.addEventListener('pageshow', ensureHealthyConnection);
         return client;
     }
 

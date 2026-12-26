@@ -193,13 +193,17 @@ async function hydratePersistentOrders() {
     }
     if (window.CanelaSupabase) {
         try {
-            const snapshots = await Promise.all([
+            const results = await Promise.allSettled([
                 CanelaSupabase.state.load('orders_atendimento'),
                 CanelaSupabase.state.load('orders_cozinha'),
                 CanelaSupabase.state.load('product_prices'),
                 CanelaSupabase.state.load('beverage_stock'),
                 CanelaSupabase.state.load('password_sequence')
             ]);
+            const snapshots = results.map(r => (r.status === 'fulfilled' ? r.value : null));
+            results.forEach((r, idx) => {
+                if (r.status === 'rejected') console.warn(`Falha ao carregar snapshot [${idx}]:`, r.reason);
+            });
             snapshots.slice(0, 2).forEach(snapshot => {
                 if (!snapshot || !snapshot.payload) return;
                 applyDeletedOrderMarkers(snapshot.payload.deletedOrderIds);
